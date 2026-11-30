@@ -27,8 +27,18 @@ class VideoReader:
     def __init__(self, path: str):
         self.path = path
         self._temporary_path = None
-        capture_path = self._materialize_remote_video(path)
-        self.cap  = cv2.VideoCapture(capture_path)
+        
+        # If it's a live stream, connect directly. Otherwise download static file.
+        if self._is_live_stream(path):
+            capture_path = path
+        else:
+            capture_path = self._materialize_remote_video(path)
+            
+        self.cap = cv2.VideoCapture(capture_path)
+
+        # Drop old queued frames so we are always on the freshest live frame:
+        if self._is_live_stream(path):
+            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
         if not self.cap.isOpened():
             if self._temporary_path is not None:
@@ -37,6 +47,12 @@ class VideoReader:
                 f"VideoReader: cannot open '{path}'.\n"
                 "Check that the URL is reachable, the video is valid, and OpenCV can decode its format."
             )
+
+    @staticmethod
+    def _is_live_stream(path: str) -> bool:
+        """True if the path is a live network stream (not a static file)."""
+        lower = path.lower()
+        return lower.startswith("rtsp://") or lower.endswith("/") or ":8554" in lower
 
     @staticmethod
     def _is_remote_url(path: str) -> bool:
@@ -77,7 +93,10 @@ class VideoReader:
             except OSError:
                 pass
             self._temporary_path = None
-
+    @property
+    def fps(self) -> float:
+        val = self.cap.get(cv2.CAP_PROP_FPS)
+        return val if val > 0 else 30.0
     # ------------------------------------------------------------------
     # Properties — read once from the capture object
     # ------------------------------------------------------------------

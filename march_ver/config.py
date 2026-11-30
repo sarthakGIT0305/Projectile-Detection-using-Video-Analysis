@@ -12,8 +12,8 @@ import cv2
 # VIDEO_PATH may be a local file or a direct HTTP(S) URL to a stored video.
 # HTTP(S) videos are downloaded to a temporary file before OpenCV opens them.
 # Example: VIDEO_PATH = "https://your-server.example/videos/phone_clip.mp4"
-VIDEO_PATH = "http://172.22.5.33:6789/20260408_00.mp4"
-f
+VIDEO_PATH = "D:\\Coding++\\web_dev_and_projects\\folderAssets\\open_cv_assets\\workings\\20260408_04.mp4"
+
 # -----------------------------------------------------------------------------
 # FEATURE FLAGS
 # Each flag independently enables / disables one pipeline stage.
