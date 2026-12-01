@@ -45,7 +45,7 @@ from config import (
     ENABLE_TRAJECTORY, TRAJECTORY_MIN_POINTS, TRAJECTORY_MAX_RESIDUAL,
     ENABLE_KALMAN, KALMAN_MAX_DISTANCE, KALMAN_MAX_MISSING,
     ENABLE_TRAIL, SHOW_TRACK_TRAILS, SHOW_EXTRAPOLATION, TRAIL_LENGTH,
-    ARC_MIN_SPAN_RATIO, ARC_MAX_RESIDUAL, ARC_MIN_POINTS,
+    ARC_MIN_SPAN_RATIO, ARC_MAX_RESIDUAL, ARC_MIN_POINTS, ARC_MIN_SAG_RATIO,
     EXTRAPOLATION_STOP_FROM_BOTTOM_PX,
     PROJECTILE_ARC_DISPLAY_SECONDS,
     ENABLE_CLASSIFIER,
@@ -572,6 +572,10 @@ def _check_projectile_arc(trail_store, tracks, frame_width, frame_height):
         a = coeffs[0]
 
         if a <= 0:
+            continue
+
+        sag_ratio = abs(a) * x_span / 4.0
+        if sag_ratio < ARC_MIN_SAG_RATIO:
             continue
 
         # Check fit quality

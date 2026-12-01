@@ -5,14 +5,21 @@
 # To turn a stage on/off: flip its ENABLE_ flag to True / False.
 # To tune a parameter:    change the value here — no other file needs editing.
 # =============================================================================
-import cv2 
+import ast
+import csv
+import os
+from pathlib import Path
+
+import cv2
 # -----------------------------------------------------------------------------
 # VIDEO
 # ----------------------------------------------------------------------------- 
 # VIDEO_PATH may be a local file or a direct HTTP(S) URL to a stored video.
 # HTTP(S) videos are downloaded to a temporary file before OpenCV opens them.
 # Example: VIDEO_PATH = "https://your-server.example/videos/phone_clip.mp4"
-VIDEO_PATH = "D:\\Coding++\\web_dev_and_projects\\folderAssets\\open_cv_assets\\workings\\20260408_04.mp4"
+VIDEO_PATH = "D:\\Coding++\\web_dev_and_projects\\folderAssets\\open_cv_assets\\workings\\20260408_22.mp4"
+# Per-video overrides go in video_configs.csv as video_path,config_key,value.
+# If VIDEO_PATH has no matching rows, the defaults below are used.
 
 # -----------------------------------------------------------------------------
 # FEATURE FLAGS
@@ -30,7 +37,7 @@ ENABLE_BLOB_FILTER  = True    # area / circularity / solidity blob filter
 ENABLE_TRAJECTORY   = False   # DISABLED — focus on raw detection first
 ENABLE_KALMAN       = 1 # Kalman tracking with IDs
 ENABLE_TRAIL        = 1   # keep trail history for permanent arc detection
-SHOW_TRACK_TRAILS   = False # hide live trails; permanent projectile arcs remain visible
+SHOW_TRACK_TRAILS   = True # show live trails; permanent projectile arcs remain visible
 SHOW_EXTRAPOLATION  = False # hide the red predicted continuation
 ENABLE_CLASSIFIER   = 0   # classification off for now
 ENABLE_DEBUG_VIEW   = True    # show intermediate mask windows while running
@@ -118,17 +125,17 @@ MORPH_KERNEL_SIZE = (2, 2)
 # -----------------------------------------------------------------------------
 # Extremely tiny ball: as small as 2 px² at full res.
 # Raise MIN_BLOB_AREA only if you see too many single-pixel noise dots.
-MIN_BLOB_AREA    = 2
-MAX_BLOB_AREA    = 80
+MIN_BLOB_AREA    = 5
+MAX_BLOB_AREA    = 1000
 
 # High circularity — the ball is round; clouds, poles, tree edges are not.
-MIN_CIRCULARITY  = 0.6
+MIN_CIRCULARITY  = 0.2
 
 # Solidity — ball is convex; cloud edge fragments are concave.
-MIN_SOLIDITY     = 0.6
+MIN_SOLIDITY     = 0.5
 
 # Tight aspect ratio — the ball is ~1:1.
-MAX_ASPECT_RATIO = 3.0
+MAX_ASPECT_RATIO = 5
 
 # -----------------------------------------------------------------------------
 # ISOLATION FILTER  (detection/isolation_filter.py)
@@ -202,11 +209,13 @@ TRAIL_LENGTH = 60   # longer trail to see the full arc across the sky
 # A flag fires when a track's observed trail:
 #   1. Spans at least ARC_MIN_SPAN_RATIO of the frame width horizontally
 #   2. Fits a downward-opening parabola (positive 'a' in image coords)
-#   3. Has a parabola fit residual below ARC_MAX_RESIDUAL
-#   4. Has at least ARC_MIN_POINTS observed positions
+#   3. Has enough curvature relative to its horizontal span
+#   4. Has a parabola fit residual below ARC_MAX_RESIDUAL
+#   5. Has at least ARC_MIN_POINTS observed positions
 ARC_MIN_SPAN_RATIO = 0.2     # 40% of frame width minimum horizontal coverage
 ARC_MAX_RESIDUAL   = 15.0     # max mean pixel error for the parabola fit
 ARC_MIN_POINTS     = 8        # minimum observed trail points before checking
+ARC_MIN_SAG_RATIO  = 0.02     # minimum parabola sag as a fraction of horizontal span
 # Extrapolated red path stops this many pixels above the bottom of frame.
 # 0  => extend to very bottom edge
 # 80 => stop 80 px above bottom
@@ -241,6 +250,121 @@ COLOR_TRAIL  = (0, 255, 255)  # yellow  trajectory trail
 FONT_FACE      = cv2.FONT_HERSHEY_SIMPLEX
 FONT_SCALE     = 0.5
 FONT_THICKNESS = 1
+
+
+def _normalise_video_path(path: str) -> str:
+    if "://" in path:
+        return path.strip()
+    return os.path.normcase(os.path.abspath(os.path.expanduser(path.strip())))
+
+
+def _parse_config_value(key: str, raw: str, default):
+    if isinstance(default, bool):
+        value = raw.casefold()
+        if value not in ("true", "false"):
+            raise ValueError(f"{key} must be True or False, got {raw!r}")
+        return value == "true"
+
+    try:
+        if isinstance(default, tuple):
+            value = ast.literal_eval(raw)
+            if (not isinstance(value, tuple)
+                    or len(value) != len(default)
+                    or any(type(item) is not type(expected)
+                           for item, expected in zip(value, default))):
+                raise ValueError(f"{key} must be a tuple matching {default!r}")
+            return value
+        if type(default) is int:
+            try:
+                return int(raw)
+            except ValueError:
+                integer_part, separator, fraction = raw.partition(".")
+                if separator and fraction and not fraction.strip("0"):
+                    return int(integer_part)
+                raise
+        if type(default) is float:
+            return float(raw)
+        if isinstance(default, str):
+            return raw
+    except (SyntaxError, ValueError) as exc:
+        raise ValueError(f"Invalid value for {key}: {raw!r}") from exc
+
+    raise TypeError(f"CSV overrides are unsupported for {key}")
+
+
+def _load_video_overrides(video_path: str, csv_path: Path, defaults: dict) -> dict:
+    target_path = _normalise_video_path(video_path)
+    overrides = {}
+    seen = set()
+
+    with csv_path.open(newline="", encoding="utf-8-sig") as csv_file:
+        reader = csv.DictReader(csv_file)
+        expected_fields = ["video_path", "config_key", "value"]
+        if reader.fieldnames != expected_fields:
+            raise ValueError(
+                f"{csv_path} must have these columns: "
+                f"{', '.join(expected_fields)}"
+            )
+
+        for line_number, row in enumerate(reader, start=2):
+            if None in row:
+                raise ValueError(f"Too many CSV fields on line {line_number}")
+            fields = [
+                (row.get(name) or "").strip() for name in expected_fields
+            ]
+            if not any(fields):
+                continue
+            path, key, raw = fields
+            if not path or not key or not raw:
+                raise ValueError(f"Missing CSV value on line {line_number}")
+            if key not in defaults:
+                raise ValueError(
+                    f"Unknown config key {key!r} on line {line_number}"
+                )
+
+            path_key = _normalise_video_path(path)
+            override_key = (path_key, key)
+            if override_key in seen:
+                raise ValueError(
+                    f"Duplicate {key} override for {path!r} "
+                    f"on line {line_number}"
+                )
+            seen.add(override_key)
+
+            if path_key == target_path:
+                overrides[key] = _parse_config_value(key, raw, defaults[key])
+
+    return overrides
+
+
+def _configuration_checks() -> list:
+    return [
+        (MIN_BLOB_AREA > 0, "MIN_BLOB_AREA must be > 0"),
+        (MIN_BLOB_AREA < MAX_BLOB_AREA, "MIN_BLOB_AREA must be < MAX_BLOB_AREA"),
+        (ARC_MIN_SAG_RATIO >= 0.0, "ARC_MIN_SAG_RATIO must be >= 0"),
+        (0.0 < ROI_PERCENT <= 1.0, "ROI_PERCENT must be in (0, 1]"),
+        (PROCESS_SCALE > 0.0, "PROCESS_SCALE must be > 0"),
+        (FRAME_SKIP >= 1, "FRAME_SKIP must be >= 1"),
+        (MORPH_KERNEL_SIZE[0] <= 3, "MORPH_KERNEL_SIZE should be <= (3,3) for tiny objects"),
+        (TOPHAT_KERNEL_SIZE[0] > MORPH_KERNEL_SIZE[0], "TOPHAT kernel should be larger than MORPH kernel"),
+        (FRAME_DIFF_GAP >= 1, "FRAME_DIFF_GAP must be >= 1"),
+        (EXTRAPOLATION_STOP_FROM_BOTTOM_PX >= 0, "EXTRAPOLATION_STOP_FROM_BOTTOM_PX must be >= 0"),
+        (MASK_COMBINE_MODE in ("or", "and", "tophat_and_any", "motion_primary"),
+         "MASK_COMBINE_MODE must be or/and/tophat_and_any/motion_primary"),
+    ]
+
+
+_VIDEO_CONFIGS_CSV = Path(__file__).with_name("video_configs.csv")
+_CONFIG_DEFAULTS = {
+    name: value for name, value in globals().copy().items()
+    if name.isupper() and not name.startswith("_") and name != "VIDEO_PATH"
+}
+globals().update(
+    _load_video_overrides(VIDEO_PATH, _VIDEO_CONFIGS_CSV, _CONFIG_DEFAULTS)
+)
+for _passed, _message in _configuration_checks():
+    if not _passed:
+        raise ValueError(f"Invalid config for {VIDEO_PATH!r}: {_message}")
 
 
 # =============================================================================
@@ -320,16 +444,7 @@ if __name__ == "__main__":
 
     # Basic sanity checks
     print("\n[ Sanity Checks ]")
-    checks = [
-        (MIN_BLOB_AREA > 0,                    "MIN_BLOB_AREA must be > 0"),
-        (MIN_BLOB_AREA < MAX_BLOB_AREA,        "MIN_BLOB_AREA must be < MAX_BLOB_AREA"),
-        (0.0 < ROI_PERCENT <= 1.0,             "ROI_PERCENT must be in (0, 1]"),
-        (MORPH_KERNEL_SIZE[0] <= 3,            "MORPH_KERNEL_SIZE should be <= (3,3) for tiny objects"),
-        (TOPHAT_KERNEL_SIZE[0] > MORPH_KERNEL_SIZE[0], "TOPHAT kernel should be larger than MORPH kernel"),
-        (FRAME_DIFF_GAP >= 1,                  "FRAME_DIFF_GAP must be >= 1"),
-        (EXTRAPOLATION_STOP_FROM_BOTTOM_PX >= 0, "EXTRAPOLATION_STOP_FROM_BOTTOM_PX must be >= 0"),
-        (MASK_COMBINE_MODE in ("or","and","tophat_and_any","motion_primary"), "MASK_COMBINE_MODE must be or/and/tophat_and_any/motion_primary"),
-    ]
+    checks = _configuration_checks()
     all_ok = True
     for passed, msg in checks:
         status = "PASS" if passed else "FAIL"
